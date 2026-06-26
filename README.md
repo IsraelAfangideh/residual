@@ -242,22 +242,33 @@ this stack.
   would be firmer averaged over several. It is also a 450K-array, whole-blood,
   largely-European cohort — the same regime as training — so the +1 yr gap is a
   *lower bound* on real-world generalization loss.
-- **The BoA EPIC stress-test did not run** (loader bug, below), so the
-  cross-platform (450K→EPIC) and cross-population checks are missing — exactly
-  the conditions most likely to break the clock.
+- **The BoA EPIC stress-test did not run** (upstream loader bug, diagnosed and
+  reported as [biolearn#208](https://github.com/bio-learn/biolearn/issues/208);
+  see below), so the cross-platform (450K→EPIC) and cross-population checks are
+  missing — exactly the conditions most likely to break the clock.
 - **Hannum's baseline is in-sample** on GSE40279 (noted above).
 
-## Data note: `BoAChallengeData` could not be used
+## Data note: `BoAChallengeData` could not be used (upstream bug, now reported)
 
 The spec's diversity stress-test cohort does not load in `biolearn 0.9.1`:
 `DataLibrary().get("BoAChallengeData").load()` returns a methylation matrix of
 shape **(930659, 0)** — 930k CpGs and **zero samples** — with scrambled,
-mostly-NaN metadata (subject IDs land in the `tissue` column; the frame has 1003
-rows for 500 subjects). So predictions cannot be generated for it and the EPIC
-diversity test could not be run as specified. The spec anticipated this ("check,
-don't assume"); the underlying GEO series `GSE246337` would have to be parsed
-directly to recover the data. **In its place** we report subgroup bias on
-GSE42861 (disease, sex) and GSE40279 (ethnicity, sex) — see Failure modes.
+mostly-NaN metadata (1003 rows for 500 subjects). So predictions cannot be
+generated for it and the EPIC diversity test could not be run as specified.
+
+Tracing it down: the dataset's `biomarkers-challenge-2024` parser hardcodes
+GEO series-matrix line numbers that are **off by one** against the current
+`GSE246337_series_matrix.txt`. It reads the betas-column key from line 53
+(`!Sample_scan_protocol`) instead of line 54 (`!Sample_description`, the sentrix
+array IDs), so the betas-column → GSM mapping comes back empty and all 500
+sample columns are pruned. The same offset shifts every metadata field onto the
+wrong row. Reproducing the mapping at the corrected lines (54 / 32) yields the
+full 500 `sentrix-ID → GSM` pairs — a one-line-numbers fix.
+
+Reported upstream with reproduction, evidence, and a verified fix:
+[bio-learn/biolearn#208](https://github.com/bio-learn/biolearn/issues/208).
+**In its place** this project reports subgroup bias on GSE42861 (disease, sex)
+and GSE40279 (ethnicity, sex) — see Failure modes.
 
 ## License
 
