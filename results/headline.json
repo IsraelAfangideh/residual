@@ -1,0 +1,29 @@
+{
+  "leakage_gap_MAE": {
+    "clean": 2.866,
+    "leaky": 2.904
+  },
+  "internal": {
+    "MyClock (clean)": 2.866,
+    "MyClock (leaky)": 2.904,
+    "Horvathv1": 4.51,
+    "Hannum": 5.314,
+    "PhenoAge": 9.602
+  },
+  "external": {
+    "MyClock (clean)": 3.996,
+    "Horvathv1": 4.158,
+    "Hannum": 7.392,
+    "PhenoAge": 5.317
+  },
+  "internal_to_external_gap_MAE": 1.13,
+  "external_bias_by_disease": {
+    "Normal": 3.44,
+    "rheumatoid arthritis": 3.0
+  },
+  "external_bias_by_sex": {
+    "0": 3.58,
+    "1": 2.3
+  },
+  "boa_status": "dnam empty (0 samples) via biolearn loader"
+}
