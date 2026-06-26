@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.ipynb_checkpoints/
+
+# biolearn / GEO data cache (large downloads, reproducible)
+data/
+.biolearn/
+~/.biolearn/
+
+# Generated artifacts that are large; figures + results tables ARE committed
+*.parquet
+*.h5
+
+# OS
+.DS_Store
