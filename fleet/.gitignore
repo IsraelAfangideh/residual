@@ -1,0 +1,11 @@
+# Real, host-local config — never commit these. Only the *.example files ship.
+config/fleet.env
+config/repos.tsv
+
+# Credentials and any token material.
+*.token
+credentials
+secrets/
+
+# Local scratch.
+*.log

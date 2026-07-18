@@ -1,0 +1,29 @@
+# Fleet repo manifest. Copy to repos.tsv and edit:  cp repos.example.tsv repos.tsv
+#
+# One repo per line:
+#     <clone_url>   [setup command run in the repo after clone]
+#
+#  * Full-line '#' comments and blank lines are ignored.
+#  * The first whitespace-delimited token is the git clone URL (SSH or HTTPS).
+#    Everything after it on the line is an optional setup command, run once from
+#    the repo root on a fresh clone (or on `fleet-clone --setup`). Keep it
+#    idempotent. It runs via `bash -lc`, so &&, pipes, and env vars all work.
+#  * Any git host works. SSH URLs (git@host:...) authenticate with your ~/.ssh
+#    keys; HTTPS URLs (https://host/...) authenticate with the per-host token
+#    helpers configured by `fleet-credentials setup` — GitHub and Bitbucket
+#    both supported, side by side.
+#
+# ---------------------------------------------------------------------------
+# examples — replace with your own repos
+# ---------------------------------------------------------------------------
+# GitHub over SSH, a uv-managed Python repo:
+git@github.com:your-org/residual.git         uv venv --python 3.11 .venv && VIRTUAL_ENV=.venv uv pip install -r requirements.txt
+
+# Bitbucket over SSH, a Node repo:
+git@bitbucket.org:your-workspace/web-app.git    npm ci
+
+# GitHub over HTTPS (uses the token helper), no setup step:
+https://github.com/your-org/infra-tools.git
+
+# Bitbucket over HTTPS, Makefile-driven setup:
+https://bitbucket.org/your-workspace/api.git    make deps

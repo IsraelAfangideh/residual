@@ -1,0 +1,35 @@
+# Generic fleet workspace image — a native-Docker base for running a session in
+# an isolated container instead of directly on the host. On Linux this is what
+# OrbStack was doing on your Mac, done natively: fast local containers, no shim.
+#
+# It is deliberately repo-agnostic: git + tmux + Node/Claude Code + uv, and
+# nothing repo-specific. A repo pins its own runtime through its setup command
+# (e.g. `uv venv --python 3.11`), exactly as on the host. Treat this file as the
+# seed of a Stage-1 "environment" image — add a repo's system deps and bring its
+# services up here when you graduate to Managed Agents.
+#
+#   docker build -f fleet/Dockerfile.workspace -t fleet-workspace .
+#   docker run --rm -it -v "$PWD":/work fleet-workspace
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG NODE_MAJOR=20
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl gnupg git tmux jq ripgrep unzip \
+      build-essential python3 \
+ && curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
+ && apt-get install -y --no-install-recommends nodejs \
+ && npm install -g @anthropic-ai/claude-code \
+ && rm -rf /var/lib/apt/lists/*
+
+# Non-root agent user; uv installed into its home and onto the PATH.
+RUN useradd -m -s /bin/bash agent
+USER agent
+WORKDIR /home/agent
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+ENV PATH="/home/agent/.local/bin:${PATH}"
+
+WORKDIR /work
+CMD ["bash"]

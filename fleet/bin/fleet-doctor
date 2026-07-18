@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# fleet-doctor — preflight the fleet host. Verifies hardware headroom, installed
+# tooling, kernel tuning, and per-host git credentials. Exits non-zero if any
+# hard check fails; warnings do not fail the run.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
+. "$SCRIPT_DIR/../lib/common.sh"
+load_env
+
+PASS=0 WARNS=0 FAILS=0
+pass() { PASS=$((PASS + 1)); printf '%s  ✓ %s%s\n' "$_c_grn" "$*" "$_c_rst"; }
+soft() { WARNS=$((WARNS + 1)); printf '%s  ! %s%s\n' "$_c_ylw" "$*" "$_c_rst"; }
+hard() { FAILS=$((FAILS + 1)); printf '%s  ✗ %s%s\n' "$_c_red" "$*" "$_c_rst"; }
+
+section() { printf '\n%s%s%s\n' "$_c_blu" "$*" "$_c_rst"; }
+
+# --- hardware ---------------------------------------------------------------
+section "Hardware"
+cores="$(nproc 2>/dev/null || echo '?')"
+pass "CPU cores: $cores"
+
+mem_gb=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo 2>/dev/null || echo 0)
+if [ "$mem_gb" -ge 64 ]; then pass "RAM: ${mem_gb} GB"
+elif [ "$mem_gb" -ge 32 ]; then soft "RAM: ${mem_gb} GB (Stage 0 targets 64-128 GB; fine for a few sessions)"
+else hard "RAM: ${mem_gb} GB (too small to escape laptop swap pain)"; fi
+
+if [ -n "$(swapon --show --noheadings 2>/dev/null)" ]; then
+  pass "swap active: $(swapon --show=SIZE --noheadings | tr '\n' ' ')"
+else
+  soft "no swap configured (run bootstrap.sh, or accept OOM risk under spikes)"
+fi
+
+if avail=$(df -BG --output=avail "$WORKSPACE_DIR" 2>/dev/null | tail -1 | tr -dc '0-9'); then
+  if [ "${avail:-0}" -ge 50 ]; then pass "disk free on workspace: ${avail} GB"
+  else soft "disk free on workspace: ${avail} GB (clones + caches add up fast)"; fi
+fi
+
+# --- tooling ----------------------------------------------------------------
+section "Tooling"
+check_cmd() { # check_cmd <cmd> <hard|soft> [version-args...]
+  local cmd="$1" sev="$2"; shift 2
+  if have "$cmd"; then pass "$cmd: $("$cmd" "$@" 2>/dev/null | head -1)"
+  elif [ "$sev" = hard ]; then hard "$cmd: not found"
+  else soft "$cmd: not found"; fi
+}
+check_cmd docker hard --version
+check_cmd node   hard --version
+check_cmd npm    hard --version
+check_cmd claude hard --version
+check_cmd uv     hard --version
+check_cmd git    hard --version
+check_cmd tmux   soft -V
+check_cmd jq     soft --version
+check_cmd rg     soft --version
+
+if have docker; then
+  if docker info >/dev/null 2>&1; then pass "docker daemon reachable"
+  else hard "docker daemon not reachable (start it, or add your user to the docker group + re-login)"; fi
+fi
+
+# --- kernel tuning ----------------------------------------------------------
+section "Kernel tuning"
+watches=$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo 0)
+if [ "$watches" -ge 524288 ]; then pass "inotify max_user_watches: $watches"
+else soft "inotify max_user_watches: $watches (low; watchers across sessions will fail — run bootstrap.sh)"; fi
+
+swappiness=$(cat /proc/sys/vm/swappiness 2>/dev/null || echo '?')
+if [ "$swappiness" != '?' ] && [ "$swappiness" -le 20 ]; then pass "vm.swappiness: $swappiness"
+else soft "vm.swappiness: $swappiness (high; box may swap under light pressure)"; fi
+
+nofile=$(ulimit -n 2>/dev/null || echo '?')
+if [ "$nofile" = unlimited ] || { [ "$nofile" != '?' ] && [ "$nofile" -ge 65536 ]; }; then
+  pass "open-file limit (nofile): $nofile"
+else
+  soft "open-file limit (nofile): $nofile (low; re-login after bootstrap.sh)"
+fi
+
+# --- workspace + credentials ------------------------------------------------
+section "Workspace & credentials"
+if [ -d "$WORKSPACE_DIR" ] && [ -w "$WORKSPACE_DIR" ]; then pass "workspace writable: $WORKSPACE_DIR"
+else soft "workspace missing or not writable: $WORKSPACE_DIR (run bootstrap.sh)"; fi
+
+# Collect the distinct hosts referenced by the manifest and check auth for each.
+if [ -f "$FLEET_REPOS" ]; then
+  hosts=$(
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in '' | '#'*) continue ;; esac
+      read -r url _ <<<"$line"
+      repo_host "$url"
+    done <"$FLEET_REPOS" | sort -u | sed '/^$/d'
+  )
+  if [ -z "$hosts" ]; then
+    soft "no repos in manifest yet ($FLEET_REPOS)"
+  else
+    for h in $hosts; do
+      # SSH auth: providers answer auth attempts on their git shell.
+      if ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=6 \
+             -T "git@$h" 2>&1 | grep -qiE 'success|authenticat|logged in|denied|you can|permission'; then
+        pass "git host $h: SSH key recognized"
+      elif git config --get-regexp "credential.https://$h.*helper" >/dev/null 2>&1; then
+        pass "git host $h: HTTPS credential helper configured"
+      else
+        soft "git host $h: no SSH key or HTTPS helper (run: fleet-credentials setup)"
+      fi
+    done
+  fi
+else
+  soft "manifest not created yet: cp config/repos.example.tsv config/repos.tsv"
+fi
+
+# --- summary ----------------------------------------------------------------
+printf '\n%s%d passed%s, %s%d warnings%s, %s%d failed%s\n' \
+  "$_c_grn" "$PASS" "$_c_rst" "$_c_ylw" "$WARNS" "$_c_rst" "$_c_red" "$FAILS" "$_c_rst"
+[ "$FAILS" -eq 0 ] || exit 1

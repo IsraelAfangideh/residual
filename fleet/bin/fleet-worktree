@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# fleet-worktree — thin multi-repo git worktree helper. Your per-ticket worktree
+# flow, but aware of the whole $WORKSPACE_DIR so one command works for any repo.
+#
+# Worktrees live under $WORKSPACE_DIR/.worktrees/<repo>/<branch>, keeping the
+# main checkouts clean.
+#
+# Usage:
+#     fleet-worktree add  <repo> <branch> [base]   # create (branch off base, default HEAD)
+#     fleet-worktree list [repo]                    # list worktrees (all repos, or one)
+#     fleet-worktree rm   <repo> <branch>           # remove a worktree
+#     fleet-worktree path <repo> <branch>           # print the worktree path (for cd/scripts)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
+. "$SCRIPT_DIR/../lib/common.sh"
+load_env
+require git
+
+repo_dir() {
+  local d="$WORKSPACE_DIR/$1"
+  [ -d "$d/.git" ] || die "no repo '$1' in $WORKSPACE_DIR (run fleet-clone first)"
+  printf '%s\n' "$d"
+}
+sanitize() { printf '%s\n' "$1" | tr '/:' '--'; }
+wt_path() { printf '%s/.worktrees/%s/%s\n' "$WORKSPACE_DIR" "$1" "$(sanitize "$2")"; }
+
+cmd_add() {
+  local repo="${1:?repo}" branch="${2:?branch}" base="${3:-}"
+  local rd path; rd="$(repo_dir "$repo")"; path="$(wt_path "$repo" "$branch")"
+  [ -d "$path" ] && die "worktree already exists: $path"
+  mkdir -p "$(dirname "$path")"
+  if git -C "$rd" show-ref --verify --quiet "refs/heads/$branch"; then
+    log "$repo: attaching worktree to existing branch $branch"
+    git -C "$rd" worktree add "$path" "$branch"
+  else
+    log "$repo: new branch $branch off ${base:-HEAD}"
+    git -C "$rd" worktree add -b "$branch" "$path" ${base:+"$base"}
+  fi
+  ok "worktree ready: $path"
+  printf '%s\n' "$path"
+}
+
+cmd_list() {
+  local repo="${1:-}"
+  if [ -n "$repo" ]; then
+    git -C "$(repo_dir "$repo")" worktree list
+  else
+    local d
+    for d in "$WORKSPACE_DIR"/*/; do
+      [ -d "$d/.git" ] || continue
+      printf '%s%s%s\n' "$_c_blu" "$(basename "$d")" "$_c_rst"
+      git -C "$d" worktree list | sed 's/^/  /'
+    done
+  fi
+}
+
+cmd_rm() {
+  local repo="${1:?repo}" branch="${2:?branch}"
+  local rd path; rd="$(repo_dir "$repo")"; path="$(wt_path "$repo" "$branch")"
+  [ -d "$path" ] || die "no such worktree: $path"
+  git -C "$rd" worktree remove "$path" && ok "removed $path"
+}
+
+cmd_path() { wt_path "${1:?repo}" "${2:?branch}"; }
+
+case "${1:-}" in
+  add) shift; cmd_add "$@" ;;
+  list | ls) shift; cmd_list "$@" ;;
+  rm | remove) shift; cmd_rm "$@" ;;
+  path) shift; cmd_path "$@" ;;
+  -h | --help | '') sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown subcommand: $1 (add | list | rm | path)" ;;
+esac
