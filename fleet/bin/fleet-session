@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# fleet-session — start a Claude Code session in a detached tmux window so it
+# survives SSH disconnects and you can attach from laptop or phone. This is the
+# manual equivalent of `claude --bg`; your dispatcher can call it per ticket, or
+# keep using its own spawn — this is just a convenient, reattachable wrapper.
+#
+# Usage:
+#     fleet-session <repo> [branch]        # open (or reattach) a session
+#     fleet-session --list                 # list running fleet sessions
+#     fleet-session --kill <repo> [branch] # end a session
+#
+# On a branch, a worktree is created (via fleet-worktree) and the session opens
+# there. Override the launched command with FLEET_CLAUDE_CMD (default: claude).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
+. "$SCRIPT_DIR/../lib/common.sh"
+load_env
+require tmux
+
+CLAUDE_CMD="${FLEET_CLAUDE_CMD:-claude}"
+sanitize() { printf '%s\n' "$1" | tr '/:. ' '----'; }
+
+if [ "${1:-}" = "--list" ]; then
+  tmux list-sessions 2>/dev/null | grep '^fleet-' || echo "no fleet sessions running"
+  exit 0
+fi
+
+if [ "${1:-}" = "--kill" ]; then
+  shift; repo="${1:?repo}"; branch="${2:-}"
+  name="fleet-$(sanitize "$repo")${branch:+-$(sanitize "$branch")}"
+  tmux kill-session -t "$name" && ok "killed $name"
+  exit 0
+fi
+
+repo="${1:?usage: fleet-session <repo> [branch]}"
+branch="${2:-}"
+dir="$WORKSPACE_DIR/$repo"
+[ -d "$dir/.git" ] || die "no repo '$repo' in $WORKSPACE_DIR (run fleet-clone first)"
+
+if [ -n "$branch" ]; then
+  dir="$("$SCRIPT_DIR/fleet-worktree" path "$repo" "$branch")"
+  [ -d "$dir" ] || "$SCRIPT_DIR/fleet-worktree" add "$repo" "$branch" >/dev/null
+fi
+
+name="fleet-$(sanitize "$repo")${branch:+-$(sanitize "$branch")}"
+
+if tmux has-session -t "$name" 2>/dev/null; then
+  ok "session already running: $name"
+else
+  log "starting session $name in $dir"
+  tmux new-session -d -s "$name" -c "$dir" "$CLAUDE_CMD"
+  ok "started $name"
+fi
+
+cat >&2 <<EOF
+
+Attach from this box:     tmux attach -t $name
+Attach from your Mac:     ssh <fleet-host> -t tmux attach -t $name
+Detach without stopping:  Ctrl-b then d
+EOF

@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# fleet-clone — clone or update every repo in the manifest into $WORKSPACE_DIR.
+#
+# Works across git hosts (GitHub, Bitbucket, anything). New repos are cloned and
+# their setup command is run once; existing repos are fetched (never force-reset,
+# so in-flight worktrees and local commits are safe).
+#
+# Usage:
+#     fleet-clone [-f MANIFEST] [--setup] [--] [repo-name ...]
+#       -f MANIFEST   manifest file (default: config/repos.tsv or $FLEET_REPOS)
+#       --setup       re-run each repo's setup command even if already cloned
+#       repo-name...  only operate on these repos (by local dir name)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/common.sh
+. "$SCRIPT_DIR/../lib/common.sh"
+load_env
+require git
+
+FORCE_SETUP=0
+MANIFEST="$FLEET_REPOS"
+FILTER=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -f) MANIFEST="$2"; shift 2 ;;
+    --setup) FORCE_SETUP=1; shift ;;
+    --) shift; while [ $# -gt 0 ]; do FILTER+=("$1"); shift; done ;;
+    -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown flag: $1" ;;
+    *) FILTER+=("$1"); shift ;;
+  esac
+done
+
+[ -f "$MANIFEST" ] || die "manifest not found: $MANIFEST  (cp config/repos.example.tsv config/repos.tsv)"
+mkdir -p "$WORKSPACE_DIR"
+
+in_filter() {
+  [ "${#FILTER[@]}" -eq 0 ] && return 0
+  local n
+  for n in "${FILTER[@]}"; do [ "$n" = "$1" ] && return 0; done
+  return 1
+}
+
+CLONED=0 UPDATED=0 FAILED=0 SKIPPED=0
+
+handle() {
+  local url="$1" setup="$2" name dest
+  name="$(repo_dirname "$url")"
+  dest="$WORKSPACE_DIR/$name"
+  in_filter "$name" || { SKIPPED=$((SKIPPED + 1)); return 0; }
+
+  if [ -d "$dest/.git" ]; then
+    # Guard against two manifest entries resolving to the same directory.
+    local have_remote
+    have_remote="$(git -C "$dest" remote get-url origin 2>/dev/null || echo '')"
+    if [ -n "$have_remote" ] && [ "$have_remote" != "$url" ]; then
+      warn "$name: exists with a different origin ($have_remote); skipping"
+      FAILED=$((FAILED + 1)); return 0
+    fi
+    log "$name: fetching"
+    if git -C "$dest" fetch --all --prune --quiet; then
+      UPDATED=$((UPDATED + 1))
+      if [ "$FORCE_SETUP" -eq 1 ]; then run_setup "$dest" "$setup"; fi
+    else
+      err "$name: fetch failed"; FAILED=$((FAILED + 1))
+    fi
+  else
+    log "$name: cloning $url"
+    if git clone --quiet "$url" "$dest"; then
+      CLONED=$((CLONED + 1))
+      run_setup "$dest" "$setup"
+    else
+      err "$name: clone failed (auth? run 'fleet-credentials setup' for its host)"
+      FAILED=$((FAILED + 1))
+    fi
+  fi
+  # Always succeed: failures are tallied in FAILED so one bad repo never aborts
+  # the sweep, and the final exit status reflects the count.
+  return 0
+}
+
+run_setup() {
+  local dest="$1" setup="$2"
+  [ -n "$setup" ] || return 0
+  log "$(basename "$dest"): setup › $setup"
+  if ( cd "$dest" && bash -lc "$setup" ); then
+    ok "$(basename "$dest"): setup done"
+  else
+    err "$(basename "$dest"): setup failed (rc=$?)"
+    FAILED=$((FAILED + 1))
+  fi
+}
+
+each_repo "$MANIFEST" handle
+
+printf '\n%s%d cloned%s, %d updated, %d skipped, %s%d failed%s\n' \
+  "$_c_grn" "$CLONED" "$_c_rst" "$UPDATED" "$SKIPPED" "$_c_red" "$FAILED" "$_c_rst" >&2
+[ "$FAILED" -eq 0 ]
